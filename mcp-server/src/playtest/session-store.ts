@@ -52,6 +52,9 @@ export interface SessionMeta {
   device: Record<string, unknown> | null;
   snapshot: { name: string; taken: boolean } | null;
   report?: string;
+  /** When retention removed the full-size frames / the snapshot the session took. */
+  frames_pruned_at?: string;
+  snapshot_deleted_at?: string;
   adoptions?: Array<{ at: string; from: SessionOwner; from_pid: number }>;
   limits: Record<string, number>;
 }
@@ -198,6 +201,22 @@ export class SessionStore {
       } finally { closeSync(fd); }
     } catch { return; }
     if (torn) appendFileSync(file, "\n");
+  }
+
+  /** Every session one project recorded, under whatever company / product name it had then. */
+  ofProject(project: string): Array<{ dir: string; meta: SessionMeta }> {
+    const folders = (dir: string): string[] => {
+      try { return readdirSync(dir, { withFileTypes: true }).filter(e => e.isDirectory()).map(e => join(dir, e.name)); } catch { return []; }
+    };
+    const out: Array<{ dir: string; meta: SessionMeta }> = [];
+    for (const productDir of folders(this.root).flatMap(folders)) {
+      for (const dir of folders(productDir)) {
+        const meta = this.readMeta(dir);
+        // The folder must be the one the metadata names: writeMeta and the prune go by it.
+        if (meta && meta.project === project && SESSION_ID_PATTERN.test(meta.id) && this.dir(meta) === dir) out.push({ dir, meta });
+      }
+    }
+    return out;
   }
 
   /** Sessions of one product, newest first. */

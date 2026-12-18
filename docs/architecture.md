@@ -146,7 +146,9 @@ folder. The log is a deliberate on-disk record, not a cache: one JSON line is
 appended per event to `unity-open-mcp/playtest-sessions/<company>/<product>/<session>/`
 in the platform app-data folder (next to the player-state snapshots), so it
 survives a domain reload and an MCP server restart, and a new server process can
-adopt a session whose owning process is gone. `end` writes a Markdown report with
+adopt a session whose owning process is gone. Opening a session applies the storage
+limits to the project's older ones (full-size frames with their source PNGs, and the
+snapshots the sessions took; reports and logs stay). `end` writes a Markdown report with
 thumbnails decoded and downscaled in the server (Node built-ins only), so a
 report can be written with the Editor closed. See
 [Playtest guide](playtest-guide.md) and

@@ -15,7 +15,7 @@ export const SESSION_ID_SCHEMA_PATTERN = "^[0-9]{8}-[0-9]{6}-[a-z0-9-]{1,40}$";
 
 /** Which arguments each action accepts (anything else is invalid_arguments). */
 export const PLAYTEST_SESSION_ACTION_KEYS: Record<(typeof PLAYTEST_SESSION_ACTIONS)[number], string[]> = {
-  start: ["name", "device", "snapshot", "use_snapshot"],
+  start: ["name", "device", "snapshot", "snapshot_exclude", "use_snapshot"],
   mark: ["label", "note", "verdict", "session"],
   check: ["label", "placeholder_pattern", "min_touch_dp", "capture"],
   status: [],
@@ -33,7 +33,8 @@ export const playtestSession = makeTool(
     "status, duration, the frames they wrote, and console errors / exceptions logged during them or right after " +
     "(matched by time from the bridge event stream). Other agents' calls are never recorded into your session. " +
     "ACTIONS: start {name, device (free-text summary; the Game view / Simulator state is read too), snapshot:true " +
-    "(take a player_state snapshot now and diff it at end) or use_snapshot:<existing name>} — answers memory: the " +
+    "(take a player_state snapshot now and diff it at end; snapshot_exclude leaves out files that are not player " +
+    "state, e.g. a download cache) or use_snapshot:<existing name>} — answers memory: the " +
     "project's playtest notes and profile summary (playtest_memory; read them first) — one open session per " +
     "agent, a second start answers session_already_open; mark {label, verdict ok|bug|suspicious (default ok), note} " +
     "after each player-visible step — answers how many errors the step logged; check {label, placeholder_pattern, " +
@@ -46,7 +47,8 @@ export const playtestSession = makeTool(
     "(…/unity-open-mcp/playtest-sessions/<company>/<product>/<session>/), so it survives a domain reload and an MCP " +
     "server restart: after a restart call end (or resume) with session:<id> — the report names any call that was " +
     "in flight and lost (no_open_session lists orphaned sessions). list = this project's sessions. Bounded: 500 " +
-    "calls, 200 marks, 300 frames (512 MB), 60 thumbnails per session.",
+    "calls, 200 marks, 300 frames (512 MB), 60 thumbnails per session. start also removes the full-size frames and own snapshots of this " +
+    "project's old sessions (default: 14 days, 2 GB of frames) and answers storage; reports, logs and thumbnails stay.",
   {
     required: ["action"],
     properties: {
@@ -77,6 +79,15 @@ export const playtestSession = makeTool(
           "[start] Take a player_state snapshot now (named playtest-<session>) and put its diff against the state at " +
           "end into the report. Fails the start (snapshot_failed) rather than run unisolated. Prefer the project's own " +
           "playtest.begin / playtest.end hook when it has one.",
+      },
+      snapshot_exclude: {
+        type: "array",
+        items: { type: "string", minLength: 1 },
+        minItems: 1,
+        maxItems: 32,
+        description:
+          "[start, with snapshot:true] Glob patterns of persistentDataPath files the snapshot leaves out (player_state's " +
+          "exclude): caches the game downloads again, e.g. [\"config-cache/**\"]. They are not diffed and a restore leaves them alone.",
       },
       use_snapshot: {
         type: "string",

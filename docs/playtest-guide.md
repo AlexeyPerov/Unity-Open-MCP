@@ -100,7 +100,9 @@ A thrown exception reaches the agent as `execution_error` with the message, so
    yourself. Never play a live session against the developer's save.
 3. **Start recording.**
    `playtest_session {"action":"start","name":"Shop smoke","device":"iPhone 13 portrait","snapshot":true}`
-   (drop `snapshot` when the project hook isolates the save). From here every
+   (drop `snapshot` when the project hook isolates the save; add
+   `"snapshot_exclude":["<cache folder>/**"]` when the game keeps a download cache
+   in `persistentDataPath`). From here every
    input / wait / capture / project-command call you make is logged with its
    frames and console errors.
 4. **Read the memory.** The start answers `memory`: the project's playtest notes
@@ -318,7 +320,9 @@ counts drop by one.
 `report.md` sits in the session folder
 (`<app data>/unity-open-mcp/playtest-sessions/<company>/<product>/<session>/report/`)
 with `frames/` (full-size PNGs) and `thumbs/` next to it, so the folder can be
-zipped or attached as is. In order: a header (device, snapshot, isolation hook,
+zipped or attached as is. Full-size frames of old sessions are removed after 14
+days by default ([storage limits](api/playtest.md#session-storage-limits)); copy the
+folder out to keep them. In order: a header (device, snapshot, isolation hook,
 totals, verdicts), **Findings** (verdicts, detector findings, errors), the
 **Exploration** of a crawl, the **Devices** of a device run, the **Replays** (a step table per run with the failing step's frame) and the **Screen checks** when they ran, one **Step** per mark (its calls with arguments,
 results and durations; the errors it caused; thumbnails linking to the frames), the

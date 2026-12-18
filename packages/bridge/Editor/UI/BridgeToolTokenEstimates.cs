@@ -175,7 +175,7 @@ namespace UnityOpenMcpBridge
             { "unity_open_mcp_playtest_memory", 841 },
             { "unity_open_mcp_playtest_probe", 8006 },
             { "unity_open_mcp_playtest_replay", 1850 },
-            { "unity_open_mcp_playtest_session", 1336 },
+            { "unity_open_mcp_playtest_session", 1491 },
             { "unity_open_mcp_playtest_wait", 7352 },
             { "unity_open_mcp_prefab_apply", 449 },
             { "unity_open_mcp_prefab_close", 225 },
