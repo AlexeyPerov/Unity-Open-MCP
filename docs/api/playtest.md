@@ -1295,7 +1295,7 @@ tool's result and never fails one.
 
 | `action` | Arguments | Does |
 |---|---|---|
-| `start` | `name`, `device`, `snapshot` or `use_snapshot` | Opens a session for the calling agent and starts recording, and answers `memory` — the project's [playtest notes and profile summary](#unity_open_mcp_playtest_memory) (`null` each when the project has none). `device` is a free-text summary for the report; the current Game view / Simulator state (`game_view get`) is recorded as well. `snapshot: true` takes a [`player_state`](#unity_open_mcp_player_state) snapshot (`playtest-<session>`) now — the start fails `snapshot_failed` rather than run unisolated; `use_snapshot` names an existing one. Either is diffed against the state at `end` |
+| `start` | `name`, `device`, `snapshot` (+ `snapshot_exclude`) or `use_snapshot` | Opens a session for the calling agent and starts recording, and answers `memory` — the project's [playtest notes and profile summary](#unity_open_mcp_playtest_memory) (`null` each when the project has none). `device` is a free-text summary for the report; the current Game view / Simulator state (`game_view get`) is recorded as well. `snapshot: true` takes a [`player_state`](#unity_open_mcp_player_state) snapshot (`playtest-<session>`) now — the start fails `snapshot_failed` rather than run unisolated; `snapshot_exclude` is its `exclude`: globs of files that are not player state (a cache the game downloads again), so every session does not copy them. `use_snapshot` names an existing one. Either is diffed against the state at `end`. Applies the [storage limits](#session-storage-limits) and answers `storage` when they removed something |
 | `mark` | `label`, `verdict` (`ok` default, `bug`, `suspicious`), `note` | Closes a step: the recorded calls since the previous mark belong to it. Answers `since_last_mark` (`calls`, `errors`, `captures`, `failed`) — errors there are findings. A `label` over 120 characters is not refused: it is cut to 120 (ending in `…`), the full text starts the `note`, and the answer carries `labelTruncated` |
 | `check` | `label`, `placeholder_pattern`, `min_touch_dp`, `capture` (default true) | Snapshots the current screen and records its [findings](#findings) — text overflow, outside the safe area, overlapping controls, placeholder-looking text (default pattern below; `""` turns it off), touch targets under `min_touch_dp` (default 44 dp; 0 turns it off; skipped when the game reports no dpi), zero-size controls — with a frame, as one call of kind `check`. Answers `findings`, `counts`, `frame`, `min_touch_px`; the project profile's `detectors` fill the arguments left out and its `known` findings are answered as `known` (not counted). Edit or play mode |
 | `status` | — | Your open session (counts so far), plus `orphaned` sessions of this project whose MCP server process is gone |
@@ -1378,7 +1378,7 @@ player-state snapshots:
 `<app data>` is `~/Library/Application Support` on macOS, `%LOCALAPPDATA%` on
 Windows, `$XDG_DATA_HOME` or `~/.local/share` on Linux; company / product are the
 open project's Player Settings. Session ids are `<UTC yyyyMMdd-HHmmss>-<name
-slug>-<4 hex>`. Nothing deletes sessions; remove old folders by hand.
+slug>-<4 hex>`.
 
 **Domain reloads and restarts.** Each event is appended with one open-write-close,
 so the log survives a domain reload (the server is not in Unity) and an MCP server
@@ -1392,6 +1392,30 @@ process is alive, even for the same agent id). A session opened with a stable
 `_meta.agentId` is the same owner after a restart. Adoption continues the
 numbering and the limits (frames, bytes, dropped calls, logged errors) where the
 log left them.
+
+### Session storage limits
+
+Full-size frames are nearly all of a session's size, so each
+`start` removes them from this project's older sessions, together with the capture
+tools' own copies in `~/.unity-open-mcp/screenshots/` (the frame in the session is
+a hard link to that file: deleting one of the two frees nothing). `report.md`, the
+log, the state diff and the thumbnails are kept, and the report says when its
+frames were removed.
+
+| Environment variable (MCP server) | Default | Limit |
+|---|---|---|
+| `UNITY_OPEN_MCP_PLAYTEST_FRAMES_MAX_DAYS` | `14` | Sessions that ended longer ago lose their full-size frames and the snapshot they took with `snapshot: true` |
+| `UNITY_OPEN_MCP_PLAYTEST_FRAMES_MAX_MB` | `2048` | Over this total, the oldest ended sessions lose their full-size frames (never their snapshots) |
+
+`0` turns a limit off; both at `0` keep everything. Never removed: anything of an
+open or orphaned session or of one that ended less than a day ago, the newest
+snapshot a session took, a snapshot no session took (`player_state snapshot`) or
+one a session within the age limit was started on, `visual_compare` references, and
+captures made outside a session. To keep a session's frames, copy its folder out.
+When something was removed, `start` answers `storage` (`frames_removed_from`,
+`frames_removed_mb`, `snapshots_deleted`, `limits`), and `list` shows
+`frames_pruned_at`. A snapshot the Editor could not delete is retried by a later
+`start`; one start deletes at most 25.
 
 ### Report
 

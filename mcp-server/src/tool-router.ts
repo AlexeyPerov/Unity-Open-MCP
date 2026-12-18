@@ -63,6 +63,7 @@ import { findUnityForProject, readProcessCommandLine } from "./running-unity.js"
 import { PlaytestRecorder, PlaytestError, PLAYTEST_SESSION_TOOL, type ToolCaller } from "./playtest/recorder.js";
 import { Redactor, secretEnvValues } from "./playtest/redact.js";
 import { sessionsRoot, type SessionOwner } from "./playtest/session-store.js";
+import { capturesRoot, readRetentionPolicy } from "./playtest/retention.js";
 import { PLAYTEST_SESSION_ACTION_KEYS } from "./tools/playtest-session.js";
 import { PLAYTEST_EXPLORE_TOOL } from "./tools/playtest-explore.js";
 import { devicesOperation, exploreOperation, parseDevicesOptions, parseExploreOptions, runCheck } from "./playtest/explore-job.js";
@@ -1381,6 +1382,7 @@ export class ToolRouter implements Router {
         projectPath: this.projectPath || "default",
         knownSecrets: [this.projectPath ? resolveAuthToken(this.projectPath) : undefined, ...secretEnvValues()],
         streamConnected: () => (this.eventStream as Partial<BridgeEventStream>).isConnected === true,
+        retention: { policy: readRetentionPolicy(), captures: capturesRoot() },
       }));
     }
     return this.playtestRecorder!;

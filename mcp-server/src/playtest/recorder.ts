@@ -34,6 +34,7 @@ import {
   type SessionMeta, type SessionOwner,
 } from "./session-store.js";
 import { writeReport, type ReportSummary } from "./report.js";
+import { expiredSnapshots, pruneFrames, type RetentionPolicy } from "./retention.js";
 
 export const PLAYTEST_SESSION_TOOL = "unity_open_mcp_playtest_session";
 
@@ -178,6 +179,8 @@ export interface RecorderOptions {
   isAlive?: (pid: number) => boolean;
   /** Whether the bridge event stream is connected (errors without it come from responses only). */
   streamConnected?: () => boolean;
+  /** Storage limits applied when a session starts; without it nothing is ever removed. */
+  retention?: { policy: RetentionPolicy; captures: string };
 }
 
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -186,6 +189,10 @@ const TERMINAL_JOB_STATES = new Set(["succeeded", "failed", "cancelled", "orphan
 /** Errors are told apart by their first message line; the stream says Exception where logs[] says error. */
 const messageKey = (message: string) => message.split("\n")[0].trim().slice(0, 200);
 const clip = (value: string, max: number) => (value.length > max ? `${value.slice(0, max)}…` : value);
+/** Snapshots one start deletes (each is a bridge call); a longer backlog drains over the next starts. */
+const MAX_SNAPSHOT_DELETES = 25;
+/** Failed deletes after which a start stops trying: one bad folder must not block the rest, a dead bridge must not be asked 25 times. */
+const MAX_SNAPSHOT_FAILURES = 2;
 /** Longest mark label kept verbatim; longer labels are cut and moved into the note. */
 export const MARK_LABEL_MAX = 120;
 
@@ -210,6 +217,7 @@ export class PlaytestRecorder {
   private readonly pid: number;
   private readonly isAlive: (pid: number) => boolean;
   private readonly streamConnected: () => boolean;
+  private readonly retention: RecorderOptions["retention"];
   private readonly open = new Map<string, OpenSession>();
   /** Owners whose `start` is between its check and its session (awaiting the bridge). */
   private readonly starting = new Set<string>();
@@ -223,6 +231,7 @@ export class PlaytestRecorder {
     this.pid = options.pid ?? process.pid;
     this.isAlive = options.isAlive ?? isPidAlive;
     this.streamConnected = options.streamConnected ?? (() => true);
+    this.retention = options.retention;
   }
 
   /** Cheap hot-path check: is any session open in this process? */
@@ -462,6 +471,8 @@ export class PlaytestRecorder {
     }
     if (args.snapshot === true && typeof args.use_snapshot === "string")
       throw new PlaytestError("invalid_arguments", "Pass either snapshot:true (take one now) or use_snapshot (an existing one), not both.");
+    if (args.snapshot_exclude !== undefined && args.snapshot !== true)
+      throw new PlaytestError("invalid_arguments", "snapshot_exclude applies to the snapshot this start takes: pass it with snapshot:true.");
     // Claimed before the first await: a retried start must not open a second session.
     this.starting.add(key);
     try { return await this.startClaimed(owner, args, call); } finally { this.starting.delete(key); }
@@ -475,7 +486,9 @@ export class PlaytestRecorder {
     let snapshot: SessionMeta["snapshot"] = null;
     if (args.snapshot === true) {
       const snapshotName = `playtest-${id}`.slice(0, 64);
-      const result = await call("unity_open_mcp_player_state", { action: "snapshot", name: snapshotName });
+      const result = await call("unity_open_mcp_player_state", {
+        action: "snapshot", name: snapshotName, ...(args.snapshot_exclude !== undefined ? { exclude: args.snapshot_exclude } : {}),
+      });
       const out = toolOutput(result);
       if (result.isError || out.error) {
         const failure = (out.error ?? {}) as { code?: string; message?: string };
@@ -497,17 +510,49 @@ export class PlaytestRecorder {
     const dir = this.store.create(meta);
     const session = this.openSession(meta, dir);
     this.append(session, { k: "session_started", at: meta.started_at, name: meta.name, device, snapshot });
+    const storage = await this.applyRetention(call);
     return {
       status: "ok", action: "start", session: id, name: meta.name, folder: dir, device, snapshot,
       recording: ["input (inputsim_*)", "wait (playtest_wait)", "capture (screenshots, capture_inline, capture_series, visual_compare)",
         "command (project_commands invoke, project-command and play-mode jobs)", "control (editor_set_state, game_view set_*)"],
       limits: RECORDING_LIMITS,
+      ...(storage ? { storage } : {}),
       agentNextSteps: [
         "Your input / wait / capture / project-command calls are now recorded with their console errors and frames.",
         "After each player-visible step call playtest_session {\"action\":\"mark\",\"label\":\"…\",\"verdict\":\"ok|bug|suspicious\",\"note\":\"…\"}.",
         "Finish with playtest_session {\"action\":\"end\"} and hand the report path to the human.",
       ],
     };
+  }
+
+  /** Apply the storage limits. Housekeeping: whatever fails here is retried by a later start and never fails this one. */
+  private async applyRetention(call: ToolCaller): Promise<Record<string, unknown> | null> {
+    if (!this.retention) return null;
+    const { policy, captures } = this.retention;
+    try {
+      const sessions = this.store.ofProject(this.projectPath);
+      const frames = pruneFrames(this.store, sessions, policy, captures, this.now());
+      let snapshots = 0, failures = 0;
+      for (const { meta } of expiredSnapshots(sessions, policy, this.now()).slice(0, MAX_SNAPSHOT_DELETES)) {
+        const result = await call("unity_open_mcp_player_state", { action: "delete", name: meta.snapshot!.name, company: meta.company, product: meta.product });
+        const error = toolOutput(result).error as { code?: string } | undefined;
+        const gone = error?.code === "snapshot_not_found";
+        if ((result.isError || error) && !gone) {
+          if (++failures >= MAX_SNAPSHOT_FAILURES) break;
+          continue;
+        }
+        this.store.writeMeta({ ...meta, snapshot_deleted_at: iso(this.now()) });
+        if (!gone) snapshots++;
+      }
+      if (!frames.sessions && !snapshots) return null;
+      return {
+        frames_removed_from: frames.sessions, frames_removed_mb: Math.round(frames.bytes / 1024 / 1024), snapshots_deleted: snapshots,
+        limits: { max_days: policy.maxDays, max_mb: policy.maxMb }, kept: "report.md, the log and the thumbnails of every session",
+      };
+    } catch (error) {
+      console.error("[unity-open-mcp] playtest storage limits:", error);
+      return null;
+    }
   }
 
   mark(owner: SessionOwner, args: Record<string, unknown>, sessionArg?: string): Record<string, unknown> {
@@ -636,7 +681,8 @@ export class PlaytestRecorder {
       root: this.store.productDir(identity.company, identity.product), total: all.length,
       sessions: all.slice(0, limit).map(({ dir, meta }) => ({
         session: meta.id, name: meta.name, state: this.stateOf(meta, owner), started_at: meta.started_at,
-        ...(meta.ended_at ? { ended_at: meta.ended_at } : {}), ...(meta.report ? { report: meta.report } : {}), folder: dir,
+        ...(meta.ended_at ? { ended_at: meta.ended_at } : {}), ...(meta.report ? { report: meta.report } : {}),
+        ...(meta.frames_pruned_at ? { frames_pruned_at: meta.frames_pruned_at } : {}), folder: dir,
       })),
     };
   }
