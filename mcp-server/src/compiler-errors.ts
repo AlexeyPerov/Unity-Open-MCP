@@ -23,18 +23,18 @@ export const MAX_COMPILER_ERRORS = 50;
 
 // Match the full diagnostic line, capturing:
 //   group 1: asset locator — `path(line,col)` or `path(line,line)` (Unity
-//             sometimes emits a range). The path is everything up to the last
-//             `(` before `):`.
+//             sometimes emits a range). Parentheses in the path are allowed;
+//             the location suffix must be followed by the diagnostic marker.
 //   group 2: file path (the part of the locator before the paren)
 //   group 3: line number
 //   group 4: column (absent when the locator has only a line)
 //   group 5: CS error code (CSxxxx)
 //   group 6: message
-// `error CSxxxx:` may appear mid-line (Unity prints the asset locator first),
-// so we do not anchor to line start. Lines are matched on a single-line basis
-// (no [^\n]* prefix that would run across newlines).
+// Match from each line's start so the entire path is preserved, including a
+// possible interleaved command-line prefix (handled by dedupeCompilerErrors).
+// Do not cross line breaks while looking for the location suffix.
 const COMPILER_ERROR_RE =
-  /(([^()\r\n]+)\((\d+)(?:,(\d+))?[^\)]*\)):\s*error\s+(CS\d{4}):\s*([^\r\n]+)/g;
+  /^(([^\r\n]+?)\((\d+)(?:,(\d+))?[^)\r\n]*\)):[ \t]*error[ \t]+(CS\d{4}):[ \t]*([^\r\n]+)/gm;
 
 // The raw-substring regex retained for the legacy extractCompilerErrors API
 // (batch-spawn). It matches the tail `error CSxxxx: ...` without the asset
