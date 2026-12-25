@@ -700,6 +700,21 @@ test("classifyLogCompileErrors marks a cited file/line that no longer matches th
   assert.deepEqual(result.current.map(e => e.file).sort(), ["Assets/Long.cs", "Packages/com.example.local/Runtime/X.cs"]);
 });
 
+test("classifyLogCompileErrors keeps current errors in parenthesized source paths", () => {
+  const relative = "Assets/Characters (Old)/Movement.cs";
+  const root = classifyProject({ [relative]: TEN_LINES });
+  const absolute = join(root, relative);
+  const gone = "Assets/Characters (Old)/Gone.cs";
+  const tail = [relative, absolute, gone].map(
+    file => `${file}(3,1): error CS0103: name does not exist`,
+  ).join("\n") + "\n*** Tundra build failed\n";
+  const result = classifyLogCompileErrors(tail, { projectRoot: root });
+  assert.equal(result.lastBuild, "failed");
+  assert.deepEqual(result.current.map(e => e.file), [relative, absolute]);
+  assert.deepEqual(result.historical.map(e => [e.file, e.historicalReason]),
+    [[gone, "source_missing"]]);
+});
+
 test("classifyLogCompileErrors keeps current errors when a long history precedes them", () => {
   // The extractor caps its list; old superseded errors must not crowd out the current ones.
   const root = classifyProject({ "Assets/Now.cs": TEN_LINES });
