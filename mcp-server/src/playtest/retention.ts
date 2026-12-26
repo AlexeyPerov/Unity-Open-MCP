@@ -8,9 +8,11 @@
 // thumbnails stay: an old report still opens and reads.
 //
 // It runs when a session starts, over this project's ended sessions only.
-// Never touched: open and orphaned sessions, sessions that ended less than a
-// day ago, snapshots no session took or a recent one was started on, the newest snapshot a session
-// took, visual_compare references, and any path outside the captures folder.
+// Never touched: open and orphaned sessions (their frames do not count toward
+// the size limit either), sessions that ended less than a day ago, snapshots no
+// session took or a recent one was started on — in any checkout of the project:
+// the snapshot store is shared by company / product —, the newest snapshot a
+// session took, visual_compare references, and any path outside the captures folder.
 import { lstatSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
@@ -30,7 +32,7 @@ export const DEFAULT_FRAMES_MAX_MB = 2048;
 export interface RetentionPolicy {
   /** Frames and own snapshots of sessions that ended longer ago are removed; 0 = no age limit. */
   maxDays: number;
-  /** Over this total, the oldest ended sessions lose their frames; 0 = no size limit. */
+  /** Over this total of the ended sessions' frames, the oldest of them lose theirs; 0 = no size limit. */
   maxMb: number;
 }
 
@@ -98,13 +100,16 @@ function annotateReport(dir: string, at: string): void {
 
 /**
  * Remove the full-size frames of the sessions past the age limit, then of the
- * oldest ones while the total is over the size limit.
+ * oldest ones while the total is over the size limit. Only ended sessions count
+ * toward that total: what this pass may not remove (an open or orphaned
+ * session) or cannot (a locked folder) must not cost the others their frames.
+ * A session that fails is logged and left for a later start; the rest go on.
  */
 export function pruneFrames(store: SessionStore, sessions: StoredSession[], policy: RetentionPolicy, captures: string, now: number): { sessions: number; bytes: number } {
   let root: string | null = null;
   try { root = realpathSync(captures); } catch { /* no captures folder: only the session's own links */ }
   const held = sessions
-    .filter(s => !s.meta.frames_pruned_at)
+    .filter(s => !s.meta.frames_pruned_at && Number.isFinite(endedAt(s)))
     .map(session => ({ session, bytes: framesBytes(session.dir) }))
     .sort((a, b) => a.session.meta.started_at.localeCompare(b.session.meta.started_at));
   let total = held.reduce((sum, h) => sum + h.bytes, 0);
@@ -114,17 +119,21 @@ export function pruneFrames(store: SessionStore, sessions: StoredSession[], poli
     const aged = policy.maxDays > 0 && olderThan(session, policy.maxDays * DAY_MS, now);
     const over = policy.maxMb > 0 && total > policy.maxMb * MB;
     if (!aged && !over) continue;
-    if (root) {
-      for (const entry of store.readLog(session.dir))
-        for (const capture of Array.isArray(entry.captures) ? entry.captures : []) removeCapture(capture?.source, root);
-    }
-    rmSync(join(session.dir, REPORT_DIR, FRAMES_DIR), { recursive: true, force: true });
-    const at = new Date(now).toISOString();
-    if (bytes > 0) annotateReport(session.dir, at);
-    session.meta.frames_pruned_at = at;
-    store.writeMeta(session.meta);
     total -= bytes;
-    if (bytes > 0) { removed.sessions++; removed.bytes += bytes; }
+    try {
+      if (root) {
+        for (const entry of store.readLog(session.dir))
+          for (const capture of Array.isArray(entry.captures) ? entry.captures : []) removeCapture(capture?.source, root);
+      }
+      rmSync(join(session.dir, REPORT_DIR, FRAMES_DIR), { recursive: true, force: true });
+      if (bytes > 0) { removed.sessions++; removed.bytes += bytes; }
+      const at = new Date(now).toISOString();
+      if (bytes > 0) annotateReport(session.dir, at);
+      store.writeMeta({ ...session.meta, frames_pruned_at: at });
+      session.meta.frames_pruned_at = at;
+    } catch (error) {
+      console.error(`[unity-open-mcp] playtest storage limits: the frames of ${session.meta.id} could not be removed:`, error);
+    }
   }
   return removed;
 }
@@ -132,15 +141,20 @@ export function pruneFrames(store: SessionStore, sessions: StoredSession[], poli
 /**
  * Sessions past the age limit whose own snapshot can go. The newest snapshot any
  * session took is kept, and so is one a session within the limit (or still open)
- * was started on with use_snapshot.
+ * was started on with use_snapshot — of this project or of another folder with
+ * the same company / product (a clone, a git worktree): they share the snapshots.
  */
-export function expiredSnapshots(sessions: StoredSession[], policy: RetentionPolicy, now: number): StoredSession[] {
+export function expiredSnapshots(store: SessionStore, sessions: StoredSession[], policy: RetentionPolicy, now: number): StoredSession[] {
   if (policy.maxDays <= 0) return [];
   const expired = (s: StoredSession): boolean => olderThan(s, Math.max(policy.maxDays * DAY_MS, GRACE_MS), now);
-  const inUse = new Set(sessions.filter(s => !expired(s)).map(s => s.meta.snapshot?.name));
-  return sessions
+  const candidates = sessions
     .filter(s => s.meta.snapshot?.taken && !s.meta.snapshot_deleted_at)
     .sort((a, b) => b.meta.started_at.localeCompare(a.meta.started_at))
     .slice(1)
-    .filter(s => expired(s) && !inUse.has(s.meta.snapshot!.name));
+    .filter(expired);
+  // One list per product folder: it holds every checkout's sessions.
+  const products = new Map(candidates.map(({ meta }) => [store.productDir(meta.company, meta.product), meta]));
+  const users = [...sessions, ...[...products.values()].flatMap(meta => store.list(meta.company, meta.product))];
+  const inUse = new Set(users.filter(s => !expired(s)).map(s => s.meta.snapshot?.name));
+  return candidates.filter(s => !inUse.has(s.meta.snapshot!.name));
 }

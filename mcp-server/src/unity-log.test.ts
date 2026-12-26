@@ -14,6 +14,7 @@ import {
   readLogTail,
   detectStaleLog,
   detectStaleAssembly,
+  detectErrorsPredatingEdits,
   parseLogAuthorship,
   compareLogAuthorship,
   classifyLogCompileErrors,
@@ -393,6 +394,26 @@ test("detectStaleLog accepts Unity asset locators (path with trailing (line,col)
   const result = detectStaleLog(logPath, ["Assets/Foo.cs(10,14)"], project);
   assert.equal(result.staleLogSuspected, true);
   assert.equal(result.newerFiles[0], "Assets/Foo.cs");
+});
+
+test("staleness checks compare the cited file itself when its path has parentheses", () => {
+  const edited = "Assets/Enemies (Old)/Ai.cs", untouched = "Assets/Characters (Old)/Movement(2).cs";
+  const project = classifyProject({ [edited]: "x", [untouched]: "x", "Assets/Characters/New.cs": "x", "Editor.log": "x" });
+  const logPath = join(project, "Editor.log");
+  setMtime(logPath, 1000);
+  setMtime(join(project, untouched), 500);
+  setMtime(join(project, edited), 2000);
+  // The sibling a cut at "(" would name was touched after the log.
+  setMtime(join(project, "Assets/Characters"), 2000);
+
+  for (const locator of ["", "(10)", "(10,14)", "(10,5,12,7)"]) {
+    const stale = (file: string) => detectStaleLog(logPath, [file + locator], project).newerFiles;
+    const predating = (file: string) => detectErrorsPredatingEdits([file + locator], project, 1000_000)?.files ?? [];
+    for (const check of [stale, predating]) {
+      assert.deepEqual(check(untouched), [], `current error, locator '${locator}'`);
+      assert.deepEqual(check(edited), [edited], `edited file, locator '${locator}'`);
+    }
+  }
 });
 
 test("detectStaleLog ignores cited files that don't exist on disk", () => {

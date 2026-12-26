@@ -377,6 +377,16 @@ export interface StaleLogResult {
 const MAX_NEWER_FILES = 5;
 
 /**
+ * A cited path without its trailing Unity locator `(line)` / `(line,col)` /
+ * `(line,col,line,col)`. Only digits at the very end count: a path may have
+ * parentheses of its own (`Assets/Characters (Old)/Movement.cs`), and cutting at
+ * one of those names a different file or folder.
+ */
+function stripAssetLocator(raw: string): string {
+  return raw.trim().replace(/\(\d+(?:,\d+)*\)$/, "").trim();
+}
+
+/**
  * Decide whether the Editor.log at `logPath` is likely stale relative to the
  * on-disk source files cited by the parsed compiler errors.
  *
@@ -391,7 +401,7 @@ const MAX_NEWER_FILES = 5;
  *
  * Paths in `citedFiles` may be Unity-style asset locators
  * (`Assets/Foo.cs(10,14)`) or already-stripped paths (`Assets/Foo.cs`); this
- * helper strips a trailing `(...)` locator and accepts both forms.
+ * helper strips a trailing `(line,col)` locator and accepts both forms.
  */
 export function detectStaleLog(
   logPath: string,
@@ -421,8 +431,7 @@ export function detectStaleLog(
     // Strip a trailing Unity asset locator `(line,col)` if present. The
     // structured compiler-error extractor already separates file from line,
     // but defensive stripping keeps this helper callable on raw strings too.
-    const paren = raw.lastIndexOf("(");
-    const rel = (paren >= 0 ? raw.slice(0, paren) : raw).trim();
+    const rel = stripAssetLocator(raw);
     if (!rel) continue;
     // Only inspect paths that resolve inside the project root. Editor.log
     // sometimes cites files under Library/Temp or a package cache; their
@@ -646,8 +655,7 @@ export function detectErrorsPredatingEdits(
   for (const raw of citedFiles) {
     if (files.length >= MAX_NEWER_FILES) break;
     if (!raw) continue;
-    const paren = raw.lastIndexOf("(");
-    const rel = (paren >= 0 ? raw.slice(0, paren) : raw).trim();
+    const rel = stripAssetLocator(raw);
     if (!rel || seen.has(rel)) continue;
     seen.add(rel);
     const abs = join(projectRoot, rel);

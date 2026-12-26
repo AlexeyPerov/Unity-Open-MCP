@@ -180,7 +180,12 @@ export interface RecorderOptions {
   /** Whether the bridge event stream is connected (errors without it come from responses only). */
   streamConnected?: () => boolean;
   /** Storage limits applied when a session starts; without it nothing is ever removed. */
-  retention?: { policy: RetentionPolicy; captures: string };
+  retention?: {
+    policy: RetentionPolicy;
+    captures: string;
+    /** Overrides SNAPSHOT_DELETE_BUDGET_MS (tests). */
+    snapshotBudgetMs?: number;
+  };
 }
 
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -193,6 +198,12 @@ const clip = (value: string, max: number) => (value.length > max ? `${value.slic
 const MAX_SNAPSHOT_DELETES = 25;
 /** Failed deletes after which a start stops trying: one bad folder must not block the rest, a dead bridge must not be asked 25 times. */
 const MAX_SNAPSHOT_FAILURES = 2;
+/**
+ * How long one start waits for its snapshot deletes in all. The session is
+ * already open, and each call may sit out an Editor reload on its own budget:
+ * without a common one the answer could miss the host's request timeout.
+ */
+const SNAPSHOT_DELETE_BUDGET_MS = 5_000;
 /** Longest mark label kept verbatim; longer labels are cut and moved into the note. */
 export const MARK_LABEL_MAX = 120;
 
@@ -528,13 +539,21 @@ export class PlaytestRecorder {
   /** Apply the storage limits. Housekeeping: whatever fails here is retried by a later start and never fails this one. */
   private async applyRetention(call: ToolCaller): Promise<Record<string, unknown> | null> {
     if (!this.retention) return null;
-    const { policy, captures } = this.retention;
+    const { policy, captures, snapshotBudgetMs = SNAPSHOT_DELETE_BUDGET_MS } = this.retention;
+    let timer: NodeJS.Timeout | undefined;
     try {
       const sessions = this.store.ofProject(this.projectPath);
       const frames = pruneFrames(this.store, sessions, policy, captures, this.now());
       let snapshots = 0, failures = 0;
-      for (const { meta } of expiredSnapshots(sessions, policy, this.now()).slice(0, MAX_SNAPSHOT_DELETES)) {
-        const result = await call("unity_open_mcp_player_state", { action: "delete", name: meta.snapshot!.name, company: meta.company, product: meta.product });
+      const outOfTime = new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), snapshotBudgetMs); });
+      for (const { meta } of expiredSnapshots(this.store, sessions, policy, this.now()).slice(0, MAX_SNAPSHOT_DELETES)) {
+        // Past the budget the pending delete is left to finish on its own: a later
+        // start marks it (snapshot_not_found) or asks again.
+        const result = await Promise.race([
+          call("unity_open_mcp_player_state", { action: "delete", name: meta.snapshot!.name, company: meta.company, product: meta.product }),
+          outOfTime,
+        ]);
+        if (!result) break;
         const error = toolOutput(result).error as { code?: string } | undefined;
         const gone = error?.code === "snapshot_not_found";
         if ((result.isError || error) && !gone) {
@@ -552,6 +571,8 @@ export class PlaytestRecorder {
     } catch (error) {
       console.error("[unity-open-mcp] playtest storage limits:", error);
       return null;
+    } finally {
+      clearTimeout(timer);
     }
   }
 

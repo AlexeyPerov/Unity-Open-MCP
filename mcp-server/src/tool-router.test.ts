@@ -1101,6 +1101,27 @@ test("route: read_compile_errors attaches staleLogSuspected when a cited source 
   });
 });
 
+test("route: read_compile_errors keeps compile_failed for a parenthesized folder whose sibling folder is newer", async () => {
+  await withTmp("router-rce-paren-", async (tmp) => {
+    const source = join(tmp, "Assets", "Characters (Old)", "Movement.cs");
+    const sibling = join(tmp, "Assets", "Characters");
+    const logPath = join(tmp, "Logs", "Editor.log");
+    for (const dir of [join(tmp, "Logs"), join(source, ".."), sibling]) await mkdir(dir, { recursive: true });
+    await writeFile(logPath, "Assets/Characters (Old)/Movement.cs(3,1): error CS0103: The name 'speed' does not exist\n");
+    await writeFile(source, "//\n".repeat(20));
+    utimesSync(source, new Date(500_000), new Date(500_000));
+    utimesSync(logPath, new Date(1000_000), new Date(1000_000));
+    utimesSync(sibling, new Date(2000_000), new Date(2000_000));
+
+    const router = makeRouter(makeFakeLive(), makeFakeBatch(), tmp, makeFakeEventStream(),
+      undefined, undefined, undefined, join(tmp, "no-global-log", "Editor.log"));
+    const body = parseBody(await router.route("unity_open_mcp_read_compile_errors", {}));
+    assert.equal(body.status, "compile_failed");
+    assert.equal((body.errors as Array<{ file: string }>)[0].file, "Assets/Characters (Old)/Movement.cs");
+    assert.ok(!body.staleLogSuspected);
+  });
+});
+
 test("route: read_compile_errors omits staleLogSuspected when the log is fresher than the sources", async () => {
   // Healthy case: the log was written AFTER the latest source edit (a fresh
   // compile just produced these errors). Must NOT attach the stale flag —

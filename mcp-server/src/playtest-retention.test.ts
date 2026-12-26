@@ -3,7 +3,7 @@
 // through the recorder — including the snapshots the bridge deletes.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
@@ -22,6 +22,7 @@ interface SessionSpec {
   state?: "open" | "ended";
   project?: string;
   product?: string;
+  /** Snapshot the session took or was started on; default: one of its own. */
   snapshot?: SessionMeta["snapshot"];
   /** Capture path below the captures folder → bytes. */
   captures?: Record<string, number>;
@@ -100,6 +101,43 @@ test("size: the oldest ended sessions go first, only until the total fits", t =>
   assert.deepEqual([a, b, c].map(x => existsSync(x.frames)), [false, true, true]);
 });
 
+test("size: an open or orphaned session is not removed and does not cost the ended ones their frames", t => {
+  const s = storage(t);
+  const orphan = s.add({ days: 60, state: "open", captures: { "orphan.png": 5 * MB } });
+  const recent = [5, 3].map(days => s.add({ days, captures: { [`recent-${days}.png`]: MB } }));
+  assert.deepEqual(s.prune({ maxDays: 14, maxMb: 3 }), { sessions: 0, bytes: 0 });
+  for (const { frames, shots } of [orphan, ...recent]) assert.ok(existsSync(frames) && shots.every(existsSync));
+  // The limit still holds for the ended sessions themselves.
+  assert.deepEqual(s.prune({ maxDays: 14, maxMb: 1 }), { sessions: 1, bytes: MB });
+  assert.deepEqual([orphan, ...recent].map(x => existsSync(x.frames)), [true, false, true]);
+});
+
+/** A frames folder rmSync cannot empty: read-only on POSIX. Root ignores the mode, Windows has none. */
+const cannotLock = process.platform === "win32" || process.getuid?.() === 0;
+
+test("a session whose frames cannot be removed is retried later and does not stop the others", { skip: cannotLock }, async t => {
+  const s = storage(t);
+  const stuck = s.add({ days: 50, captures: { "stuck.png": 3 * MB } });
+  const old = s.add({ days: 40 });
+  const recent = s.add({ days: 5, captures: { "recent.png": MB } });
+  chmodSync(stuck.frames, 0o555);
+  t.after(() => { if (existsSync(stuck.frames)) chmodSync(stuck.frames, 0o755); });
+  const logged = t.mock.method(console, "error", () => {});
+  // The stuck 3 MB must not push the recent session over the size limit either.
+  assert.deepEqual(s.prune({ maxDays: 14, maxMb: 2 }), { sessions: 1, bytes: 2000 });
+  assert.equal(logged.mock.callCount(), 1);
+  assert.match(String(logged.mock.calls[0].arguments[0]), new RegExp(stuck.meta.id));
+  assert.deepEqual([stuck, old, recent].map(x => existsSync(x.frames)), [true, false, true]);
+  assert.equal(s.store.readMeta(stuck.dir)!.frames_pruned_at, undefined);
+  // The snapshots of the same start are still handled.
+  const { start, calls } = recorder(s, () => answer({ status: "ok", deleted: true }));
+  await start();
+  assert.deepEqual(calls.map(c => c.name), [old, stuck].map(x => x.meta.snapshot!.name));
+  chmodSync(stuck.frames, 0o755);
+  assert.equal(s.prune().sessions, 1);
+  assert.ok(!existsSync(stuck.frames) && s.store.readMeta(stuck.dir)!.frames_pruned_at);
+});
+
 test("never touched: open, fresh, another project's sessions, and everything when both limits are off", t => {
   const s = storage(t);
   const kept = [s.add({ days: 40, state: "open" }), s.add({ days: 40, project: "/projects/other" }), s.add({ days: 0.5 })];
@@ -146,18 +184,30 @@ test("snapshots: own and expired only; the newest and one an open session uses a
   s.add({ days: 3, snapshot: { name: reused.meta.snapshot!.name, taken: false } });
   s.add({ days: 20 }); // the newest one a session took
   s.add({ days: 60, snapshot: { name: own.meta.snapshot!.name, taken: false } }); // an expired user does not hold it
-  const names = (policy = DEFAULTS) => expiredSnapshots(s.store.ofProject(PROJECT), policy, NOW).map(x => x.meta.snapshot!.name);
+  const names = (policy = DEFAULTS) => expiredSnapshots(s.store, s.store.ofProject(PROJECT), policy, NOW).map(x => x.meta.snapshot!.name);
   assert.deepEqual(names(), [own.meta.snapshot!.name]);
   assert.deepEqual(names({ maxDays: 0, maxMb: 1 }), [], "the size limit never deletes a save");
 });
 
+test("snapshots: one a session of another checkout uses is kept; an expired user there does not hold it", t => {
+  const s = storage(t);
+  const used = s.add({ days: 40 }), recentlyUsed = s.add({ days: 35 }), free = s.add({ days: 30 });
+  s.add({ days: 2 }); // the newest one a session took
+  const worktree = (days: number, of: typeof used, state?: "open") =>
+    s.add({ days, state, project: "/projects/game-worktree", snapshot: { name: of.meta.snapshot!.name, taken: false } });
+  worktree(1, used, "open");
+  worktree(3, recentlyUsed);
+  worktree(25, free);
+  assert.deepEqual(expiredSnapshots(s.store, s.store.ofProject(PROJECT), DEFAULTS, NOW).map(x => x.meta.snapshot!.name), [free.meta.snapshot!.name]);
+});
+
 const answer = (value: unknown, isError = false): CallToolResult => ({ content: [{ type: "text", text: JSON.stringify(value) }], ...(isError ? { isError } : {}) });
 
-function recorder(s: ReturnType<typeof storage>, respond: (args: Record<string, unknown>) => CallToolResult, retention = true) {
+function recorder(s: ReturnType<typeof storage>, respond: (args: Record<string, unknown>) => CallToolResult | Promise<CallToolResult>, retention = true, snapshotBudgetMs?: number) {
   const calls: Array<Record<string, unknown>> = [];
   const r = new PlaytestRecorder({
     root: join(s.root, "sessions"), projectPath: PROJECT, now: () => NOW,
-    ...(retention ? { retention: { policy: DEFAULTS, captures: s.captures } } : {}),
+    ...(retention ? { retention: { policy: DEFAULTS, captures: s.captures, snapshotBudgetMs } } : {}),
   });
   const start = (args: Record<string, unknown> = {}) => r.start({ project: PROJECT, agent: "me" }, args, async (tool, a) => {
     if (tool !== "unity_open_mcp_player_state") return answer({ status: "ok" });
@@ -196,6 +246,25 @@ test("start: a failed snapshot delete does not fail the session and is retried; 
   const off = recorder(plain, () => answer({ status: "ok" }), false);
   assert.equal((await off.start() as any).storage, undefined);
   assert.ok(existsSync(kept.frames) && off.calls.length === 0);
+});
+
+test("start: snapshot deletes share one time budget; a delete that outlives it is marked by a later start", async t => {
+  const s = storage(t);
+  for (const days of [40, 50, 60]) s.add({ days });
+  s.add({ days: 2 });
+  let finish!: (result: CallToolResult) => void;
+  const slow = recorder(s, () => new Promise<CallToolResult>(resolve => { finish = resolve; }), true, 30);
+  const started = await slow.start() as any;
+  assert.equal(started.status, "ok");
+  assert.equal(slow.calls.length, 1, "no further delete is sent past the budget");
+  assert.deepEqual([started.storage.frames_removed_from, started.storage.snapshots_deleted], [3, 0], "the frames already removed are still reported");
+  finish(answer({ status: "ok", deleted: true }));
+  const first = slow.calls[0].name;
+  const next = recorder(s, a => a.name === first
+    ? answer({ error: { code: "snapshot_not_found", message: "No snapshot." } }, true) : answer({ status: "ok", deleted: true }));
+  assert.equal((await next.start() as any).storage.snapshots_deleted, 2);
+  assert.equal(next.calls.length, 3);
+  assert.equal(expiredSnapshots(s.store, s.store.ofProject(PROJECT), DEFAULTS, NOW).length, 0);
 });
 
 test("start: snapshot_exclude reaches the snapshot and needs snapshot:true", async t => {

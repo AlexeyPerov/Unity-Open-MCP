@@ -1405,17 +1405,23 @@ frames were removed.
 | Environment variable (MCP server) | Default | Limit |
 |---|---|---|
 | `UNITY_OPEN_MCP_PLAYTEST_FRAMES_MAX_DAYS` | `14` | Sessions that ended longer ago lose their full-size frames and the snapshot they took with `snapshot: true` |
-| `UNITY_OPEN_MCP_PLAYTEST_FRAMES_MAX_MB` | `2048` | Over this total, the oldest ended sessions lose their full-size frames (never their snapshots) |
+| `UNITY_OPEN_MCP_PLAYTEST_FRAMES_MAX_MB` | `2048` | When the ended sessions' frames take more than this, the oldest of them lose theirs (never their snapshots). Open and orphaned sessions do not count toward the total |
 
 `0` turns a limit off; both at `0` keep everything. Never removed: anything of an
 open or orphaned session or of one that ended less than a day ago, the newest
 snapshot a session took, a snapshot no session took (`player_state snapshot`) or
-one a session within the age limit was started on, `visual_compare` references, and
-captures made outside a session. To keep a session's frames, copy its folder out.
+one a session within the age limit was started on (also a session of another clone
+or worktree with the same company / product: they share the snapshots),
+`visual_compare` references, and captures made outside a session. An orphaned
+session keeps its frames until it is closed: `status` lists it, `end` with its id
+closes it. To keep a session's frames, copy its folder out.
 When something was removed, `start` answers `storage` (`frames_removed_from`,
 `frames_removed_mb`, `snapshots_deleted`, `limits`), and `list` shows
-`frames_pruned_at`. A snapshot the Editor could not delete is retried by a later
-`start`; one start deletes at most 25.
+`frames_pruned_at`. A session whose frames cannot be removed (a file held open, a
+read-only folder) is skipped with a line in the server's stderr and tried again by a
+later `start`; so is a snapshot the Editor could not delete. One start deletes at
+most 25 snapshots and waits at most 5 seconds for them in all, so an Editor that is
+reloading does not hold its answer; the rest go with later starts.
 
 ### Report
 

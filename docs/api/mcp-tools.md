@@ -865,7 +865,8 @@ absolute path) is gone (`source_missing`) or shorter than the cited line
 (`source_changed`). Historical errors are listed in `historicalLogErrors`;
 `errors` holds only the current ones, and `lastLogBuild` names the last build's
 outcome. Source paths containing parentheses keep their complete path before
-the line and column are checked. A read with no current errors is
+the line and column are checked, and the staleness checks below compare that
+same file. A read with no current errors is
 **`indeterminate`** — never `no_errors_found`: no compile generation backs it, and the log can predate the
 edits, come from another Editor session or miss a compile still running. The
 raw verdict stays in `logVerdict`, and `agentNextSteps` names the way to a
