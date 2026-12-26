@@ -39,6 +39,20 @@ test("extractStructuredCompilerErrors parses file/line/code/message from a diagn
   assert.equal(errors[1].code, "CS0103");
 });
 
+test("extractStructuredCompilerErrors preserves parentheses in source paths", () => {
+  const files = [
+    "Assets/Characters (Old)/Movement.cs",
+    "/home/dev/Project (Copy)/Assets/Movement.cs",
+    "C:/Projects/Game (Copy)/Assets/Movement.cs",
+    "Assets/Version(2)/Movement(Old).cs",
+  ];
+  const errors = extractStructuredCompilerErrors(files.map(
+    file => `${file}(12,5): error CS0103: The name 'speed' does not exist in the current context`,
+  ).join("\r\n"));
+  assert.deepEqual(errors.map(e => [e.file, e.line, e.column]),
+    files.map(file => [file, 12, 5]));
+});
+
 test("extractStructuredCompilerErrors handles a line range locator path(line,line)", () => {
   // Unity sometimes emits a range instead of (line,col).
   const out = "Assets/X.cs(10,5,12,7): error CS1002: ; expected";
